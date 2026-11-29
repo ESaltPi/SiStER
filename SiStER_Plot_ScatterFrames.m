@@ -7,9 +7,12 @@ function SiStER_Plot_ScatterFrames(targetDir, zVar, varargin)
 %   SiStER_Plot_ScatterFrames('Wedge_default', 10)    % Plots all 9 variables
 %   SiStER_Plot_ScatterFrames('Wedge_default', 'Tm', 'markerSize', 15, 'dpi', 150)
 %   SiStER_Plot_ScatterFrames('OTF6', 'sxxm', 'zoomx', [40 60], 'zoomy', [0 12], 'plotTopo', true)
+%   SiStER_Plot_ScatterFrames('OTF6', 'Tm', 'frames', 42)          % Re-plot only frame 42
+%   SiStER_Plot_ScatterFrames('OTF6', 'Tm', 'frames', [10 25 42])  % Re-plot specific frames
 
-% Turn off warning
-warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize')
+% Clear any stale DefaultFigureCreateFcn and suppress accessibility warning
+try set(0, 'DefaultFigureCreateFcn', 'remove'); catch, end
+warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
 
     % 1. Enforce required directory input
     if nargin < 1 || isempty(targetDir)
@@ -20,7 +23,7 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize')
     end
     
     % 2. Handle zVar input or Interactive prompt
-    if nargin >= 2 && ischar(zVar) && contains(zVar, {'filterAir','xVar','yVar','markerSize','figWidth','figHeight','cLimit','imgFormat','showFigure','useParallel','closePool','maxWorkers','colormap','bgColor','logZ','zoomx','zoomy','grid','plotTopo','topoColor','topoWidth','dpi','deduplicate'})
+    if nargin >= 2 && ischar(zVar) && contains(zVar, {'filterAir','xVar','yVar','markerSize','figWidth','figHeight','cLimit','imgFormat','showFigure','useParallel','closePool','maxWorkers','colormap','bgColor','logZ','zoomx','zoomy','grid','plotTopo','topoColor','topoWidth','dpi','deduplicate','frames','verifyFrames','numTestFrames','fontName','fontSize','titleFontSize'})
         varargin = [{zVar}, varargin];
         zVar = [];
     end
@@ -117,10 +120,21 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize')
     addParameter(p, 'plotTopo', false, @islogical);
     addParameter(p, 'topoColor', []);
     addParameter(p, 'topoWidth', 1.5, @isnumeric);
+    addParameter(p, 'frames', [], @(x) isempty(x) || (isnumeric(x) && all(x >= 1) && all(mod(x,1) == 0)));
+    addParameter(p, 'verifyFrames', true, @islogical);
+    addParameter(p, 'numTestFrames', 8, @(x) isnumeric(x) && isscalar(x) && x >= 1);
+    addParameter(p, 'fontName', '', @ischar);
+    addParameter(p, 'fontSize', 12, @isnumeric);
+    addParameter(p, 'titleFontSize', 14, @isnumeric);
     % ---------------------------------------
     
     parse(p, varargin{:});
     opts = p.Results;
+    
+    % Resolve a consistent cross-OS font if not explicitly specified
+    if isempty(opts.fontName)
+        opts.fontName = resolveCrossPlatformFont();
+    end
     
     if isempty(opts.logZ)
         opts.logZ = any(strcmp(zVar, {'epsIIm', 'etam'}));
@@ -147,6 +161,17 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize')
     matFiles = matFiles(sortIdx);
     numFiles = length(matFiles);
     
+    % Validate requested target frames
+    if isempty(opts.frames)
+        targetFrames = 1:numFiles;
+    else
+        targetFrames = unique(opts.frames(:))';
+        if any(targetFrames > numFiles)
+            error('Requested frame %d exceeds total available .mat files (%d).', max(targetFrames), numFiles);
+        end
+    end
+    numTarget = length(targetFrames);
+    
     % 5. Create the output image directory (append zoom suffix to prevent overwriting)
     folderName = sprintf('%s_plots', zVar);
     if ~isempty(opts.zoomx) || ~isempty(opts.zoomy)
@@ -163,7 +188,8 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize')
     if ~isfolder(outDir)
         mkdir(outDir);
     end
-    fprintf('Plots will be saved as .%s (%d DPI) in: %s\n', opts.imgFormat, opts.dpi, outDir);
+    fprintf('Plots will be saved as .%s (%d DPI, font: %s %g/%gpt) in: %s\n', ...
+            opts.imgFormat, opts.dpi, opts.fontName, opts.fontSize, opts.titleFontSize, outDir);
     
     if opts.plotTopo
         varsToLoad = unique({opts.xVar, opts.yVar, zVar, 'time', 'im', 'topo_x', 'topo_y'});
@@ -171,32 +197,58 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize')
         varsToLoad = unique({opts.xVar, opts.yVar, zVar, 'time', 'im'});
     end
     
-    % Start capped parallel pool so exportgraphics never hits OpenGL/compositor contention
-    if opts.useParallel
+    % Determine test frames (first min(8, numFiles) .mat files)
+    nTest = min(opts.numTestFrames, numFiles);
+    testFrames = 1:nTest;
+    
+    % Decide which files need to be loaded
+    hasZoomX = ~isempty(opts.zoomx);
+    hasZoomY = ~isempty(opts.zoomy);
+    if ~isempty(opts.cLimit)
+        filesToLoadIdx = unique([testFrames, targetFrames]);
+    else
+        filesToLoadIdx = 1:numFiles;
+    end
+    numToLoad = length(filesToLoadIdx);
+    
+    % Start capped parallel pool only if loading/rendering multiple files
+    runParallel = opts.useParallel && (numToLoad > 1 || numTarget > 1);
+    if runParallel
         pool = gcp('nocreate');
         if isempty(pool)
-            targetWorkers = min([numFiles, opts.maxWorkers]);
-            if targetWorkers > 1
-                parpool('Processes', targetWorkers);
+            c = parcluster('Processes');
+            % Clear any orphaned/queued jobs from previous interrupted runs
+            try
+                staleJobs = findJob(c);
+                if ~isempty(staleJobs)
+                    delete(staleJobs);
+                end
+            catch
             end
+            targetWorkers = min([max(numToLoad, numTarget), opts.maxWorkers, c.NumWorkers]);
+            if targetWorkers > 1
+                parpool(c, targetWorkers);
+            end
+        end
+        try
+            pctRunOnAll set(0, 'DefaultFigureCreateFcn', 'remove');
+            pctRunOnAll warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
+        catch
         end
         if opts.closePool
             poolCleanup = onCleanup(@() delete(gcp('nocreate')));
         end
     end
     
-    % 6. SINGLE-PASS LOAD & LIMIT SCAN: Load each .mat file once and cache trimmed arrays
-    fprintf('Loading %d files (single pass)...\n', numFiles);
+    % 6. SINGLE-PASS LOAD & LIMIT SCAN
+    fprintf('Loading %d file(s) (rendering %d frame(s))...\n', numToLoad, numTarget);
     frames(numFiles) = struct('X', [], 'Y', [], 'Z', [], 'time', NaN, 'hasTime', false, ...
                               'topo_x', [], 'topo_y', [], 'fileName', '', 'valid', false);
     
-    xMinArr = inf(numFiles, 1); xMaxArr = -inf(numFiles, 1);
-    yMinArr = inf(numFiles, 1); yMaxArr = -inf(numFiles, 1);
-    zMinArr = inf(numFiles, 1); zMaxArr = -inf(numFiles, 1);
+    xMinArr = inf(numToLoad, 1); xMaxArr = -inf(numToLoad, 1);
+    yMinArr = inf(numToLoad, 1); yMaxArr = -inf(numToLoad, 1);
+    zMinArr = inf(numToLoad, 1); zMaxArr = -inf(numToLoad, 1);
     
-    % Pre-compute spatial crop box (with small padding if zoomed)
-    hasZoomX = ~isempty(opts.zoomx);
-    hasZoomY = ~isempty(opts.zoomy);
     if hasZoomX
         xPad = 0.02 * (opts.zoomx(2) - opts.zoomx(1));
         xCrop = [opts.zoomx(1) - xPad, opts.zoomx(2) + xPad];
@@ -210,16 +262,22 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize')
         yCrop = [-inf, inf];
     end
     
-    if opts.useParallel
-        parfor k = 1:numFiles
-            [frames(k), xMinArr(k), xMaxArr(k), yMinArr(k), yMaxArr(k), zMinArr(k), zMaxArr(k)] = ...
-                loadSingleFrame(targetDir, matFiles(k).name, varsToLoad, opts, zVar, hasZoomX, hasZoomY, xCrop, yCrop);
+    loadedFrames(numToLoad) = frames(1);
+    if runParallel
+        parfor i = 1:numToLoad
+            idx = filesToLoadIdx(i);
+            [loadedFrames(i), xMinArr(i), xMaxArr(i), yMinArr(i), yMaxArr(i), zMinArr(i), zMaxArr(i)] = ...
+                loadSingleFrame(targetDir, matFiles(idx).name, varsToLoad, opts, zVar, hasZoomX, hasZoomY, xCrop, yCrop);
         end
     else
-        for k = 1:numFiles
-            [frames(k), xMinArr(k), xMaxArr(k), yMinArr(k), yMaxArr(k), zMinArr(k), zMaxArr(k)] = ...
-                loadSingleFrame(targetDir, matFiles(k).name, varsToLoad, opts, zVar, hasZoomX, hasZoomY, xCrop, yCrop);
+        for i = 1:numToLoad
+            idx = filesToLoadIdx(i);
+            [loadedFrames(i), xMinArr(i), xMaxArr(i), yMinArr(i), yMaxArr(i), zMinArr(i), zMaxArr(i)] = ...
+                loadSingleFrame(targetDir, matFiles(idx).name, varsToLoad, opts, zVar, hasZoomX, hasZoomY, xCrop, yCrop);
         end
+    end
+    for i = 1:numToLoad
+        frames(filesToLoadIdx(i)) = loadedFrames(i);
     end
     
     xMin = min(xMinArr); xMax = max(xMaxArr);
@@ -245,13 +303,12 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize')
     end
     % ------------------------------------------------------------
     
-    % 7. SUB-PIXEL MARKER DEDUPLICATION (in-memory, before rendering)
+    % 7. SUB-PIXEL MARKER DEDUPLICATION (on both testFrames and targetFrames)
+    framesToDeduplicate = unique([testFrames, targetFrames]);
     if opts.deduplicate
-        % Map directly to 1x figure pixel grid so markers fill every pixel without exceeding WebGL caps
         nPixX = max(200, round(opts.figWidth));
         nPixY = max(200, round(opts.figHeight));
         
-        % Keep total grid cells under ~600k to prevent SwiftShader WebGL export crashes
         maxCells = 600000;
         if (nPixX * nPixY) > maxCells
             scale = sqrt(maxCells / (nPixX * nPixY));
@@ -264,61 +321,171 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize')
         
         rawCount = 0;
         keptCount = 0;
-        for k = 1:numFiles
+        for k = framesToDeduplicate
             if ~frames(k).valid || isempty(frames(k).X), continue; end
-            rawCount = rawCount + numel(frames(k).X);
+            if ismember(k, targetFrames)
+                rawCount = rawCount + numel(frames(k).X);
+            end
             
             ix = floor((frames(k).X - xLims(1)) / dxPix);
             iy = floor((frames(k).Y - yLims(1)) / dyPix);
-            % Combine 2D sub-pixel bin into a single integer key
             pixKey = int64(ix) * int64(nPixY + 10) + int64(iy);
             [~, keepIdx] = unique(pixKey, 'last');
-            keepIdx = sort(keepIdx); % Preserve original painter's order
+            keepIdx = sort(keepIdx);
             
             frames(k).X = frames(k).X(keepIdx);
             frames(k).Y = frames(k).Y(keepIdx);
             frames(k).Z = frames(k).Z(keepIdx);
-            keptCount = keptCount + numel(keepIdx);
+            if ismember(k, targetFrames)
+                keptCount = keptCount + numel(keepIdx);
+            end
         end
         if rawCount > 0
             fprintf('Deduplicated markers at sub-pixel resolution: %d -> %d (%.1f%% reduction).\n', ...
-                    round(rawCount/numFiles), round(keptCount/numFiles), 100*(1 - keptCount/rawCount));
+                    round(rawCount/numTarget), round(keptCount/numTarget), 100*(1 - keptCount/rawCount));
         end
     end
     
+    % 8. CALIBRATION TEST PASS ON FIRST 8 .MAT FILES
+    [targetW, targetH] = calibrateFromTestFrames(frames, testFrames, opts, zVar, plotTitleVar, xLims, yLims, cLims, runParallel);
+    fprintf('Calibrated baseline from first %d .mat file(s): %d x %d px (canvas %dx%d at %d DPI).\n', ...
+            nTest, targetW, targetH, opts.figWidth, opts.figHeight, opts.dpi);
+    
     fprintf('Limits locked (X: [%.2f, %.2f] km, Y: [%.2f, %.2f] km). Rendering...\n', xLims(1), xLims(2), yLims(1), yLims(2));
     
-    % 8. PLOTTING LOOP (Parallel vs Sequential with reusable graphics handles)
-    if opts.useParallel
-        parfor k = 1:numFiles
+    % 9. PLOTTING LOOP
+    if runParallel && numTarget > 1
+        parfor i = 1:numTarget
+            k = targetFrames(i);
             if ~frames(k).valid, continue; end
-            fig = figure('Visible', 'off', 'Position', [100, 100, opts.figWidth, opts.figHeight], 'Color', opts.bgColor);
+            fig = createLockedFigure('off', opts);
             [hScat, hTopo, hTitle] = initFrameGraphics(fig, frames(k), opts, zVar, plotTitleVar, xLims, yLims, cLims);
             updateAndExportFrame(fig, hScat, hTopo, hTitle, frames(k), opts, plotTitleVar, outDir, k);
             close(fig);
         end
     else
-        if opts.showFigure, vis = 'on'; else, vis = 'off'; end
-        fig = figure('Visible', vis, 'Position', [100, 100, opts.figWidth, opts.figHeight], 'Color', opts.bgColor);
-        
-        firstValid = find([frames.valid], 1, 'first');
-        if ~isempty(firstValid)
-            [hScat, hTopo, hTitle] = initFrameGraphics(fig, frames(firstValid), opts, zVar, plotTitleVar, xLims, yLims, cLims);
-            for k = 1:numFiles
-                if ~frames(k).valid, continue; end
-                updateAndExportFrame(fig, hScat, hTopo, hTitle, frames(k), opts, plotTitleVar, outDir, k);
-            end
-        end
-        close(fig);
+        renderFramesSequential(frames, targetFrames, opts, zVar, plotTitleVar, xLims, yLims, cLims, outDir, opts.showFigure);
     end
     
-    fprintf('Finished saving %d frames to %s\n', numFiles, outDir);
+    % 10. VERIFY OUTPUT CONSISTENCY & AUTO-REPAIR MISMATCHED FRAMES
+    if opts.verifyFrames
+        mismatchedFrames = checkFrameConsistency(outDir, opts.imgFormat, targetW, targetH);
+        if ~isempty(mismatchedFrames)
+            missingDataFrames = mismatchedFrames(~[frames(mismatchedFrames).valid]);
+            for idx = missingDataFrames
+                [frames(idx), ~, ~, ~, ~, ~, ~] = loadSingleFrame( ...
+                    targetDir, matFiles(idx).name, varsToLoad, opts, zVar, hasZoomX, hasZoomY, xCrop, yCrop);
+                if opts.deduplicate && frames(idx).valid && ~isempty(frames(idx).X)
+                    ix = floor((frames(idx).X - xLims(1)) / dxPix);
+                    iy = floor((frames(idx).Y - yLims(1)) / dyPix);
+                    pixKey = int64(ix) * int64(nPixY + 10) + int64(iy);
+                    [~, keepIdx] = unique(pixKey, 'last');
+                    keepIdx = sort(keepIdx);
+                    frames(idx).X = frames(idx).X(keepIdx);
+                    frames(idx).Y = frames(idx).Y(keepIdx);
+                    frames(idx).Z = frames(idx).Z(keepIdx);
+                end
+            end
+            
+            fprintf('Auto-repairing %d inconsistent frame(s) sequentially to match %d x %d px...\n', ...
+                    numel(mismatchedFrames), targetW, targetH);
+            renderFramesSequential(frames, mismatchedFrames, opts, zVar, plotTitleVar, xLims, yLims, cLims, outDir, false);
+            
+            stillBad = checkFrameConsistency(outDir, opts.imgFormat, targetW, targetH);
+            if isempty(stillBad)
+                fprintf('Verification passed: all frames in %s now match (%d x %d px).\n', outDir, targetW, targetH);
+            else
+                warning('Frames %s still differ from baseline %d x %d px.', mat2str(stillBad), targetW, targetH);
+            end
+        end
+    end
+    
+    fprintf('Finished saving %d frame(s) to %s\n', numTarget, outDir);
 end
 
 % =========================================================================
-% LOCAL HELPER 1: Single-pass .mat load, crop, and limit extraction
+% LOCAL HELPER 0: Select best cross-platform sans-serif font installed on OS
+% =========================================================================
+function fName = resolveCrossPlatformFont()
+    preferred = {'DejaVu Sans', 'Liberation Sans', 'Arial', 'Helvetica'};
+    try
+        installed = listfonts;
+        for i = 1:numel(preferred)
+            if any(strcmpi(installed, preferred{i}))
+                fName = preferred{i};
+                return;
+            end
+        end
+    catch
+    end
+    fName = 'SansSerif';
+end
+
+% =========================================================================
+% LOCAL HELPER 1: Render test plots for first 8 .mat files & lock dimensions
+% =========================================================================
+function [targetW, targetH] = calibrateFromTestFrames(frames, testFrames, opts, zVar, plotTitleVar, xLims, yLims, cLims, runParallel)
+    tmpDir = tempname;
+    mkdir(tmpDir);
+    cleanupTmp = onCleanup(@() rmdirSafe(tmpDir));
+    
+    validTest = testFrames([frames(testFrames).valid]);
+    if isempty(validTest)
+        error('None of the first %d .mat files contained valid marker fields.', numel(testFrames));
+    end
+    
+    if runParallel && numel(validTest) > 1
+        parfor i = 1:numel(validTest)
+            k = validTest(i);
+            fig = createLockedFigure('off', opts);
+            [hScat, hTopo, hTitle] = initFrameGraphics(fig, frames(k), opts, zVar, plotTitleVar, xLims, yLims, cLims);
+            updateAndExportFrame(fig, hScat, hTopo, hTitle, frames(k), opts, plotTitleVar, tmpDir, k);
+            close(fig);
+        end
+    else
+        renderFramesSequential(frames, validTest, opts, zVar, plotTitleVar, xLims, yLims, cLims, tmpDir, false);
+    end
+    
+    nTest = numel(validTest);
+    dims = zeros(nTest, 2);
+    for i = 1:nTest
+        k = validTest(i);
+        imgPath = fullfile(tmpDir, sprintf('frame_%04d.%s', k, opts.imgFormat));
+        info = imfinfo(imgPath);
+        dims(i, :) = [info.Width, info.Height];
+    end
+    
+    [uniqueDims, ~, ic] = unique(dims, 'rows');
+    counts = accumarray(ic, 1);
+    [~, modeIdx] = max(counts);
+    targetW = uniqueDims(modeIdx, 1);
+    targetH = uniqueDims(modeIdx, 2);
+    
+    badTest = validTest((dims(:,1) ~= targetW) | (dims(:,2) ~= targetH));
+    if ~isempty(badTest)
+        fprintf('Test calibration detected %d outlier(s) in first %d frames; re-testing sequentially...\n', numel(badTest), nTest);
+        renderFramesSequential(frames, badTest, opts, zVar, plotTitleVar, xLims, yLims, cLims, tmpDir, false);
+        for k = badTest
+            imgPath = fullfile(tmpDir, sprintf('frame_%04d.%s', k, opts.imgFormat));
+            info = imfinfo(imgPath);
+            if info.Width ~= targetW || info.Height ~= targetH
+                warning('Test frame %d rendered at %d x %d px (baseline %d x %d px).', k, info.Width, info.Height, targetW, targetH);
+            end
+        end
+    end
+end
+
+function rmdirSafe(dPath)
+    if isfolder(dPath)
+        try rmdir(dPath, 's'); catch, end
+    end
+end
+
+% =========================================================================
+% LOCAL HELPER 2: Single-pass .mat load, crop, and limit extraction
 % =========================================================================
 function [fData, xMin, xMax, yMin, yMax, zMin, zMax] = loadSingleFrame(targetDir, fileName, varsToLoad, opts, zVar, hasZoomX, hasZoomY, xCrop, yCrop)
+    warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
     fData = struct('X', [], 'Y', [], 'Z', [], 'time', NaN, 'hasTime', false, ...
                    'topo_x', [], 'topo_y', [], 'fileName', fileName, 'valid', false);
     xMin = inf; xMax = -inf; yMin = inf; yMax = -inf; zMin = inf; zMax = -inf;
@@ -346,7 +513,6 @@ function [fData, xMin, xMax, yMin, yMax, zMin, zMax] = loadSingleFrame(targetDir
         mask = mask & (data.im(:) > 1);
     end
     
-    % Spatial crop mask
     if hasZoomX
         mask = mask & (X >= xCrop(1)) & (X <= xCrop(2));
     end
@@ -357,7 +523,6 @@ function [fData, xMin, xMax, yMin, yMax, zMin, zMax] = loadSingleFrame(targetDir
     X = X(mask); Y = Y(mask); Z = Z(mask);
     if opts.logZ, Z = log10(Z); end
     
-    % Compute limits using strictly the unpadded zoom window if zoomed
     if ~isempty(X)
         limMask = true(size(X));
         if hasZoomX
@@ -388,7 +553,38 @@ function [fData, xMin, xMax, yMin, yMax, zMin, zMax] = loadSingleFrame(targetDir
 end
 
 % =========================================================================
-% LOCAL HELPER 2: Initialize persistent axes, scatter, topo, and colorbar
+% LOCAL HELPER 3: Create figure with locked pixel geometry & suppress warning
+% =========================================================================
+function fig = createLockedFigure(vis, opts)
+    try set(0, 'DefaultFigureCreateFcn', 'remove'); catch, end
+    warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
+    [~, fig] = evalc(sprintf('figure(''Visible'', ''%s'', ''Units'', ''pixels'', ''Position'', [100, 100, %g, %g], ''PaperPositionMode'', ''auto'')', ...
+        vis, opts.figWidth, opts.figHeight));
+    fig.Color = opts.bgColor;
+end
+
+% =========================================================================
+% LOCAL HELPER 4: Sequential rendering helper
+% =========================================================================
+function renderFramesSequential(frames, frameList, opts, zVar, plotTitleVar, xLims, yLims, cLims, outDir, keepOpen)
+    if keepOpen, vis = 'on'; else, vis = 'off'; end
+    fig = createLockedFigure(vis, opts);
+    
+    validTargets = frameList([frames(frameList).valid]);
+    if ~isempty(validTargets)
+        firstValid = validTargets(1);
+        [hScat, hTopo, hTitle] = initFrameGraphics(fig, frames(firstValid), opts, zVar, plotTitleVar, xLims, yLims, cLims);
+        for k = validTargets
+            updateAndExportFrame(fig, hScat, hTopo, hTitle, frames(k), opts, plotTitleVar, outDir, k);
+        end
+    end
+    if ~keepOpen
+        close(fig);
+    end
+end
+
+% =========================================================================
+% LOCAL HELPER 5: Initialize persistent axes, scatter, topo, and colorbar
 % =========================================================================
 function [hScat, hTopo, hTitle] = initFrameGraphics(fig, fData, opts, zVar, plotTitleVar, xLims, yLims, cLims)
     if isequal(opts.bgColor, 'k') || isequal(opts.bgColor, [0 0 0]) || isequal(opts.bgColor, 'black')
@@ -397,7 +593,6 @@ function [hScat, hTopo, hTitle] = initFrameGraphics(fig, fData, opts, zVar, plot
         txtColor = 'k';
     end
     
-    figure(fig);
     clf(fig);
     ax = axes(fig);
     hScat = scatter(ax, fData.X, fData.Y, opts.markerSize, fData.Z, 'filled');
@@ -414,16 +609,16 @@ function [hScat, hTopo, hTitle] = initFrameGraphics(fig, fData, opts, zVar, plot
         hold(ax, 'off');
     end
     
-    hTitle = title(ax, '', 'FontSize', 14, 'Color', txtColor);
-    xlabel(ax, [strrep(opts.xVar, '_', '\_') ' (km)'], 'FontSize', 12, 'Color', txtColor);
-    ylabel(ax, [strrep(opts.yVar, '_', '\_') ' (km)'], 'FontSize', 12, 'Color', txtColor);
+    hTitle = title(ax, '', 'FontName', opts.fontName, 'FontUnits', 'points', 'FontSize', opts.titleFontSize, 'Color', txtColor);
+    xlabel(ax, [strrep(opts.xVar, '_', '\_') ' (km)'], 'FontName', opts.fontName, 'FontUnits', 'points', 'FontSize', opts.fontSize, 'Color', txtColor);
+    ylabel(ax, [strrep(opts.yVar, '_', '\_') ' (km)'], 'FontName', opts.fontName, 'FontUnits', 'points', 'FontSize', opts.fontSize, 'Color', txtColor);
     
     axis(ax, 'equal');
     xlim(ax, xLims);
     ylim(ax, yLims);
     box(ax, 'on');
-    set(ax, 'YDir', 'reverse', 'FontSize', 12, 'Color', opts.bgColor, ...
-        'XColor', txtColor, 'YColor', txtColor, ...
+    set(ax, 'YDir', 'reverse', 'FontName', opts.fontName, 'FontUnits', 'points', 'FontSize', opts.fontSize, ...
+        'Color', opts.bgColor, 'XColor', txtColor, 'YColor', txtColor, ...
         'Clipping', 'on', 'ClippingStyle', 'rectangle');
     
     if opts.grid
@@ -449,11 +644,12 @@ function [hScat, hTopo, hTitle] = initFrameGraphics(fig, fData, opts, zVar, plot
         cb = colorbar(ax, 'Color', txtColor);
         clim(ax, cLims);
     end
-    ylabel(cb, plotTitleVar, 'FontSize', 12, 'Color', txtColor);
+    set(cb, 'FontName', opts.fontName, 'FontSize', opts.fontSize);
+    ylabel(cb, plotTitleVar, 'FontName', opts.fontName, 'FontUnits', 'points', 'FontSize', opts.fontSize, 'Color', txtColor);
 end
 
 % =========================================================================
-% LOCAL HELPER 3: Update data handles in-place and export cropped frame
+% LOCAL HELPER 6: Update data handles in-place and export cropped frame
 % =========================================================================
 function updateAndExportFrame(fig, hScat, hTopo, hTitle, fData, opts, plotTitleVar, outDir, k)
     set(hScat, 'XData', fData.X, 'YData', fData.Y, 'CData', fData.Z);
@@ -483,20 +679,59 @@ function updateAndExportFrame(fig, hScat, hTopo, hTitle, fData, opts, plotTitleV
         set(hTitle, 'String', sprintf('%s | File: %s', plotTitleVar, fData.fileName));
     end
     
-    drawnow limitrate;
+    drawnow;
     if ~isfolder(outDir)
         mkdir(outDir);
     end
     imgName = fullfile(outDir, sprintf('frame_%04d.%s', k, opts.imgFormat));
-    try
-        exportgraphics(fig, imgName, 'Resolution', opts.dpi, 'BackgroundColor', opts.bgColor);
-    catch
-        pause(0.2);
+    
+    exported = false;
+    for attempt = 1:5
         try
             exportgraphics(fig, imgName, 'Resolution', opts.dpi, 'BackgroundColor', opts.bgColor);
+            exported = true;
+            break;
         catch
-            set(fig, 'PaperPositionMode', 'auto', 'InvertHardcopy', 'off');
-            print(fig, imgName, '-dpng', sprintf('-r%d', opts.dpi));
+            pause(0.3 * attempt);
+            drawnow;
         end
+    end
+    if ~exported
+        error('exportgraphics failed after 5 attempts on frame %d (%s).', k, imgName);
+    end
+end
+
+% =========================================================================
+% LOCAL HELPER 7: Check all output frames against calibrated dimensions
+% =========================================================================
+function mismatchedFrames = checkFrameConsistency(outDir, imgFormat, targetW, targetH)
+    mismatchedFrames = [];
+    imgFiles = dir(fullfile(outDir, sprintf('frame_*.%s', imgFormat)));
+    nImgs = numel(imgFiles);
+    if nImgs <= 1
+        return;
+    end
+    
+    dims = zeros(nImgs, 2);
+    frameIdx = zeros(nImgs, 1);
+    for i = 1:nImgs
+        info = imfinfo(fullfile(imgFiles(i).folder, imgFiles(i).name));
+        dims(i, :) = [info.Width, info.Height];
+        tok = regexp(imgFiles(i).name, 'frame_(\d+)', 'tokens', 'once');
+        if ~isempty(tok)
+            frameIdx(i) = str2double(tok{1});
+        else
+            frameIdx(i) = i;
+        end
+    end
+    
+    badMask = (dims(:,1) ~= targetW) | (dims(:,2) ~= targetH);
+    mismatchedFrames = sort(frameIdx(badMask))';
+    
+    if isempty(mismatchedFrames)
+        fprintf('Frame check passed: all %d frames are %d x %d px.\n', nImgs, targetW, targetH);
+    else
+        fprintf('Frame check detected %d frame(s) differing from calibrated size (%d x %d px): %s\n', ...
+                numel(mismatchedFrames), targetW, targetH, mat2str(mismatchedFrames));
     end
 end

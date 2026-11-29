@@ -112,6 +112,10 @@ SiStER_Plot_Grid(quickPlot)
 return 
 
 
+SiStER_Plot_ScatterFrames(quickPlot, 'im', 'filterAir', false, 'closePool', true, 'frames', 40)
+
+
+
 figure(1)
 fastscatter(xm(im>1)/1e3,ym(im>1) /1e3,log10(epsIIm(im>1)),'markersize',2);
 axis ij
