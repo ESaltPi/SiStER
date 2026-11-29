@@ -113,7 +113,7 @@ return
 
 
 SiStER_Plot_ScatterFrames(quickPlot, 'im', 'filterAir', false, 'closePool', true, 'frames', 40)
-
+SiStER_FramesToVideo(quickPlot, 'im')
 
 
 figure(1)

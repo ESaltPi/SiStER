@@ -1,4 +1,4 @@
-function SiStER_Plot_ScatterFrames(targetDir, zVar, varargin)
+function stillBad = SiStER_Plot_ScatterFrames(targetDir, zVar, varargin)
 % SiStER_Plot_ScatterFrames Animates and saves scatter plots of SiStER output.
 %
 % Usage:
@@ -8,7 +8,9 @@ function SiStER_Plot_ScatterFrames(targetDir, zVar, varargin)
 %   SiStER_Plot_ScatterFrames('Wedge_default', 'Tm', 'markerSize', 15, 'dpi', 150)
 %   SiStER_Plot_ScatterFrames('OTF6', 'sxxm', 'zoomx', [40 60], 'zoomy', [0 12], 'plotTopo', true)
 %   SiStER_Plot_ScatterFrames('OTF6', 'Tm', 'frames', 42)          % Re-plot only frame 42
-%   SiStER_Plot_ScatterFrames('OTF6', 'Tm', 'frames', [10 25 42])  % Re-plot specific frames
+%   stillBad = SiStER_Plot_ScatterFrames('OTF6', 'Tm', 'frames', [10 25 42])  % Returns any remaining mismatched frames
+
+stillBad = [];
 
 % Clear any stale DefaultFigureCreateFcn and suppress accessibility warning
 try set(0, 'DefaultFigureCreateFcn', 'remove'); catch, end
@@ -86,10 +88,14 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
         fprintf('Batch plotting ALL 9 variables in: %s\n', targetDir);
         fprintf('======================================================\n');
         
+        allStillBad = [];
         for v = 1:length(allVars)
             fprintf('\n>>> Plotting variable %d/9: %s <<<\n', v, allVars{v});
-            SiStER_Plot_ScatterFrames(targetDir, allVars{v}, varargin{:}, 'closePool', false);
+            varBad = SiStER_Plot_ScatterFrames(targetDir, allVars{v}, varargin{:}, 'closePool', false);
+            allStillBad = unique([allStillBad, varBad]);
         end
+        stillBad = allStillBad;
+        assignin('base', 'stillBad', stillBad);
         fprintf('\n=== Finished batch plotting all variables ===\n');
         return;
     end
@@ -400,6 +406,7 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
         end
     end
     
+    assignin('base', 'stillBad', stillBad);
     fprintf('Finished saving %d frame(s) to %s\n', numTarget, outDir);
 end
 
