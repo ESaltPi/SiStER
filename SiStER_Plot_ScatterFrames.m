@@ -7,6 +7,7 @@ function stillBad = SiStER_Plot_ScatterFrames(targetDir, zVar, varargin)
 %   SiStER_Plot_ScatterFrames('Wedge_default', 10)    % Plots all 9 variables
 %   SiStER_Plot_ScatterFrames('Wedge_default', 'Tm', 'markerSize', 15, 'dpi', 150)
 %   SiStER_Plot_ScatterFrames('OTF6', 'sxxm', 'zoomx', [40 60], 'zoomy', [0 12], 'plotTopo', true)
+%   SiStER_Plot_ScatterFrames('OTF6', 'Tm', 'cLimitStartFrame', 6) % Compute colorbar limits from file 6 onward
 %   SiStER_Plot_ScatterFrames('OTF6', 'Tm', 'frames', 42)          % Re-plot only frame 42
 %   stillBad = SiStER_Plot_ScatterFrames('OTF6', 'Tm', 'frames', [10 25 42])  % Returns any remaining mismatched frames
 
@@ -25,7 +26,7 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
     end
     
     % 2. Handle zVar input or Interactive prompt
-    if nargin >= 2 && ischar(zVar) && contains(zVar, {'filterAir','xVar','yVar','markerSize','figWidth','figHeight','cLimit','imgFormat','showFigure','useParallel','closePool','maxWorkers','colormap','bgColor','logZ','zoomx','zoomy','grid','plotTopo','topoColor','topoWidth','dpi','deduplicate','frames','verifyFrames','numTestFrames','fontName','fontSize','titleFontSize'})
+    if nargin >= 2 && ischar(zVar) && contains(zVar, {'filterAir','xVar','yVar','markerSize','figWidth','figHeight','cLimit','cLimitStartFrame','imgFormat','showFigure','useParallel','closePool','maxWorkers','colormap','bgColor','logZ','zoomx','zoomy','grid','plotTopo','topoColor','topoWidth','dpi','deduplicate','frames','verifyFrames','numTestFrames','fontName','fontSize','titleFontSize'})
         varargin = [{zVar}, varargin];
         zVar = [];
     end
@@ -110,7 +111,8 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
     addParameter(p, 'markerSize', 10, @isnumeric);
     addParameter(p, 'figWidth', 1000, @isnumeric);
     addParameter(p, 'figHeight', 600, @isnumeric);
-    addParameter(p, 'cLimit', [], @isnumeric);      
+    addParameter(p, 'cLimit', [], @isnumeric);
+    addParameter(p, 'cLimitStartFrame', 1, @(x) isnumeric(x) && isscalar(x) && x >= 1 && mod(x,1) == 0);
     addParameter(p, 'imgFormat', 'png', @ischar); 
     addParameter(p, 'dpi', 300, @isnumeric);
     addParameter(p, 'deduplicate', true, @islogical);
@@ -212,6 +214,8 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
     hasZoomY = ~isempty(opts.zoomy);
     if ~isempty(opts.cLimit)
         filesToLoadIdx = unique([testFrames, targetFrames]);
+    elseif opts.cLimitStartFrame > 1 && opts.cLimitStartFrame <= numFiles
+        filesToLoadIdx = unique([testFrames, targetFrames, opts.cLimitStartFrame:numFiles]);
     else
         filesToLoadIdx = 1:numFiles;
     end
@@ -288,11 +292,32 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
     
     xMin = min(xMinArr); xMax = max(xMaxArr);
     yMin = min(yMinArr); yMax = max(yMaxArr);
-    zMin = min(zMinArr); zMax = max(zMaxArr);
+    
+    % Filter Z-limits to files >= cLimitStartFrame (fallback to all if none qualify)
+    cLimMask = filesToLoadIdx(:) >= opts.cLimitStartFrame;
+    if any(cLimMask) && any(isfinite(zMinArr(cLimMask)))
+        zMin = min(zMinArr(cLimMask));
+        zMax = max(zMaxArr(cLimMask));
+    else
+        if opts.cLimitStartFrame > 1
+            warning('cLimitStartFrame (%d) yielded no valid files (total files: %d); falling back to all loaded files.', ...
+                    opts.cLimitStartFrame, numFiles);
+        end
+        zMin = min(zMinArr);
+        zMax = max(zMaxArr);
+    end
     
     if hasZoomX, xLims = opts.zoomx; else, xLims = [xMin, xMax]; end
     if hasZoomY, yLims = opts.zoomy; else, yLims = [yMin, yMax]; end
-    if ~isempty(opts.cLimit), cLims = opts.cLimit; else, cLims = [zMin, zMax]; end
+    if ~isempty(opts.cLimit)
+        cLims = opts.cLimit;
+    else
+        cLims = [zMin, zMax];
+        if opts.cLimitStartFrame > 1
+            fprintf('Colorbar limits computed from file %d onward: [%.4g, %.4g]\n', ...
+                    opts.cLimitStartFrame, cLims(1), cLims(2));
+        end
+    end
     
     % --- Fix for uniform variables or flat spatial dimensions ---
     if cLims(1) >= cLims(2)

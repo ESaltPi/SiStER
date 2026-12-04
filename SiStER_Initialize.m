@@ -2,6 +2,24 @@
 
 PARAMS.Nphase = Nphase; % for convenience
 
+% Load external bathymetry profile if specified (overrides PARAMS.x_data / PARAMS.y_data)
+if isfield(PARAMS, 'profile_data') && ~isempty(PARAMS.profile_data)
+    [PARAMS.x_data, PARAMS.y_data] = SiStER_Load_TopoProfile(PARAMS.profile_data, xsize);
+    topo_source = PARAMS.profile_data;
+else
+    topo_source = 'inline x_data/y_data';
+end
+
+% Keep custom_topo_x / custom_topo_y in sync whether PARAMS.x_data came from file or input script
+if isfield(PARAMS, 'x_data') && isfield(PARAMS, 'y_data') && ~isempty(PARAMS.x_data)
+    if isfield(PARAMS, 'Ntopo_markers') && ~isempty(PARAMS.Ntopo_markers)
+        PARAMS.custom_topo_x = linspace(0, xsize, PARAMS.Ntopo_markers);
+        PARAMS.custom_topo_y = interp1(PARAMS.x_data, PARAMS.y_data, PARAMS.custom_topo_x, 'linear', 'extrap');
+    end
+    fprintf('Loaded bathymetry profile: %s (depth range: %.1f to %.1f m)\n', ...
+            topo_source, min(PARAMS.y_data), max(PARAMS.y_data));
+end
+
 % construct staggered grids
 [X,Y,x,y,xc,yc,dx,dy,Nx,Ny] = SiStER_initialize_grid(xsize,ysize,GRID);
 
@@ -13,6 +31,7 @@ PARAMS.Nphase = Nphase; % for convenience
 
 % assign marker phases
 [im] = SiStER_initialize_marker_phases(Nphase,GEOM,xm,ym);
+
 % initialize marker plastic strain (to zero) and strain rate (to one)
 ep=zeros(size(xm));
 epNH=ep;
@@ -41,34 +60,23 @@ EXY=zeros(size(X));
 vx=zeros(size(X));
 vy=zeros(size(X));
 v=vx;
-p=1e12*ones(size(EXX));  %initialize to be high so plasticity doesnt activate at t=1, pit=1;
+p=1e12*ones(size(EXX)); % initialize to be high so plasticity doesnt activate at t=1, pit=1;
 etan_new=zeros(Ny,Nx);
+
 %-------------------------------------------------------------------------
 % initialize dt_m small to keep things elastic & no plasticity at t=1, G.Ito
 %-------------------------------------------------------------------------
-if (exist('dt_m','var')==0);
-    dt_m=1e2;
-end
+if (exist('dt_m','var')==0); dt_m=1e2; end
 
 % initialize marker chain to track base of layer 1 (sticky layer)
 Ntopo = PARAMS.Ntopo_markers;
 topo_x = linspace(0, xsize, Ntopo);
-
 if isfield(PARAMS, 'custom_topo_y') && ~isempty(PARAMS.custom_topo_y)
     topo_y = PARAMS.custom_topo_y;
-    PARAMS.hasTopo = true;
-elseif isfield(PARAMS, 'x_data') && isfield(PARAMS, 'y_data') && ~isempty(PARAMS.x_data)
-    topo_y = interp1(PARAMS.x_data, PARAMS.y_data, topo_x, 'linear', 'extrap');
-    PARAMS.hasTopo = true;
-elseif GEOM(1).top == 0 && GEOM(1).bot < ysize && (~isfield(GEOM(1), 'right') || GEOM(1).right == xsize)
-    % Standard horizontal sticky-air/water layer at top of domain
-    topo_y = GEOM(1).bot * ones(size(topo_x));
-    PARAMS.hasTopo = true;
 else
-    % No sticky-air/topography layer (e.g., closed-box / side-by-side block tests)
-    topo_y = zeros(size(topo_x));
-    PARAMS.hasTopo = false;
+    topo_y = GEOM(1).bot * ones(size(topo_x));
 end
+topo_marker_spacing = mean(diff(topo_x));
 
 % CUSTOM MARKER PHASE OVERRIDE (Flexible Bathymetry + Flexible Moho Depth)
 if isfield(PARAMS, 'x_data') && isfield(PARAMS, 'y_data') && ~isempty(PARAMS.x_data)
