@@ -32,7 +32,7 @@ Mquad = 8;          % number of markers in the smallest quadrant
 Mquad_crit = 4;     % minimum number of markers allowed in smallest quadrant (for reseeding)
 
 % GEOMETRY %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-Nphase = 4;         % 1: Water, 2: Crust, 3: Mantle, 4: Fault Core
+Nphase =3;         % 1: Water, 2: Crust, 3: Mantle, 4: Fault Core
 
 % Phase 1: Sticky Water Layer
 GEOM(1).type = 1; 

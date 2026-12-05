@@ -185,3 +185,12 @@ BCtherm.top   = [1 0];     % T = 0 deg C at top
 BCtherm.bot   = [1, dTdz * (ysize - y_sf)];  % Matches geotherm at y = ysize
 BCtherm.left  = [2 0];     % Insulating side walls
 BCtherm.right = [2 0];
+
+
+
+
+% Specific Plots
+%
+%SiStER_Plot_ScatterFrames(quickPlot, 'im', 'filterAir', false, 'zoomx', [25 70], 'zoomy', [0 12], 'markerSize', 10, 'plotTopo', true, 'cLimitStartFrame', 6);
+%SiStER_Plot_ScatterFrames(quickPlot, 'sxxm', 'filterAir', false, 'zoomx', [25 70], 'zoomy', [0 12], 'markerSize', 10, 'plotTopo', true, 'cLimitStartFrame', 6);
+%SiStER_Plot_ScatterFrames(quickPlot, 'sxym', 'filterAir', false, 'zoomx', [25 70], 'zoomy', [0 12], 'markerSize', 10, 'plotTopo', true, 'cLimitStartFrame', 6);
