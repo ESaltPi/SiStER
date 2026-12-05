@@ -99,6 +99,7 @@ disp('FIN')
 SiStER_MoveFiles2Folder(quickPlot)
 
 SiStER_Plot_ScatterFrames(quickPlot, 'im', 'filterAir', false, 'closePool', false);
+SiStER_Plot_ScatterFrames(quickPlot, 'sxxm', 'filterAir', false, 'cLimitStartFrame', 6, 'plotTopo', true);
 %SiStER_Plot_ScatterFrames(quickSend, 'im', 'filterAir', false, 'zoomx', [40 60], 'zoomy', [0 12]);
 SiStER_Plot_ScatterFrames(quickPlot, 'im', 'filterAir', false, 'zoomx', [40 60], 'zoomy', [0 12], 'markerSize', 10, 'plotTopo', true, 'closePool', false);
 SiStER_Plot_ScatterFrames(quickPlot, 'sxxm', 'filterAir', false, 'zoomx', [40 60], 'zoomy', [0 12], 'markerSize', 10, 'plotTopo', true, 'closePool', true);
