@@ -97,7 +97,7 @@ disp('FIN')
 
 %% Move files
 SiStER_MoveFiles2Folder(quickPlot)
-SiStER_Plot_Grid(quickPlot)
+%SiStER_Plot_Grid(quickPlot)
 
 %SiStER_Plot_ScatterFrames(quickPlot, 'im', 'filterAir', false, 'closePool', false);
 %SiStER_Plot_ScatterFrames(quickPlot, 'sxxm', 'filterAir', false, 'cLimitStartFrame', 6, 'plotTopo', true, 'closePool', false);
