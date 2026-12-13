@@ -45,11 +45,16 @@ sxym=sxxm;
 idm=1:length(xm);
 
 % initialize temperature structure on nodes
-T=PARAMS.a0+PARAMS.a1*Y+PARAMS.a2*Y.^2+PARAMS.a3*Y.^3;
-T=T+PARAMS.amp*sin(2*pi*X/PARAMS.lam);
+if isfield(PARAMS, 'custom_T_func') && ~isempty(PARAMS.custom_T_func)
+    T = PARAMS.custom_T_func(X, Y);
+else
+    T = PARAMS.a0 + PARAMS.a1*Y + PARAMS.a2*Y.^2 + PARAMS.a3*Y.^3;
+    T = T + PARAMS.amp*sin(2*pi*X/PARAMS.lam);
+end
 if PARAMS.ynTreset==1 % reset T=T0 in top layer
     T(T<PARAMS.T0)=PARAMS.T0;
 end
+
 % pass initial nodal T to markers
 [Tm]=SiStER_interp_shear_nodes_to_markers(T,x,y,xm,ym,icn,jcn);
 Tm0=Tm;
@@ -78,12 +83,20 @@ else
 end
 topo_marker_spacing = mean(diff(topo_x));
 
-% CUSTOM MARKER PHASE OVERRIDE (Flexible Bathymetry + Flexible Moho Depth)
+% CUSTOM MARKER PHASE OVERRIDE (Flexible Bathymetry + Flexible Scalar or 1D Moho Depth)
 if isfield(PARAMS, 'x_data') && isfield(PARAMS, 'y_data') && ~isempty(PARAMS.x_data)
     y_seafloor_at_xm = interp1(PARAMS.x_data, PARAMS.y_data, xm, 'linear', 'extrap');
     
-    if isfield(PARAMS, 'moho_depth')
-        moho_y = PARAMS.moho_depth;
+    if isfield(PARAMS, 'moho_depth') && ~isempty(PARAMS.moho_depth)
+        if isscalar(PARAMS.moho_depth)
+            moho_y = PARAMS.moho_depth;
+        else
+            moho_x_vec = PARAMS.x_data;
+            if isfield(PARAMS, 'moho_x') && ~isempty(PARAMS.moho_x)
+                moho_x_vec = PARAMS.moho_x;
+            end
+            moho_y = interp1(moho_x_vec, PARAMS.moho_depth, xm, 'linear', 'extrap');
+        end
     else
         moho_y = GEOM(2).bot;
     end

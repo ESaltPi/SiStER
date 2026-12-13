@@ -193,10 +193,20 @@ if opts.showStructure && ~isempty(PARAMS)
         legendHandles(end+1) = hTopo;
         legendLabels{end+1} = 'Seafloor / Topography';
     end
-    if isfield(PARAMS, 'moho_depth')
-        hMoho = yline(PARAMS.moho_depth/1e3, 'r--', 'LineWidth', 1.5);
-        legendHandles(end+1) = hMoho;
-        legendLabels{end+1} = sprintf('Moho (%.1f km)', PARAMS.moho_depth/1e3);
+    if isfield(PARAMS, 'moho_depth') && ~isempty(PARAMS.moho_depth)
+        if isscalar(PARAMS.moho_depth)
+            hMoho = plot([0, xsize/1e3], [PARAMS.moho_depth/1e3, PARAMS.moho_depth/1e3], ...
+                         '--', 'Color', [0.85 0.2 0.2], 'LineWidth', 1.5);
+        else
+            mohoX = PARAMS.x_data;
+            if isfield(PARAMS, 'moho_x') && ~isempty(PARAMS.moho_x)
+                mohoX = PARAMS.moho_x;
+            end
+            hMoho = plot(mohoX/1e3, PARAMS.moho_depth/1e3, ...
+                         '--', 'Color', [0.85 0.2 0.2], 'LineWidth', 1.5);
+        end
+        legendHandles(end+1) = hMoho(1);
+        legendLabels{end+1} = 'Moho';
     end
 end
 
