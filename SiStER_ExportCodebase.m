@@ -1,5 +1,5 @@
 function SiStER_ExportCodebase(outputFile, rootDir)
-% SiStER_ExportCodebase Bundles the directory tree and all code/script files
+% SiStER_ExportCodebase Bundles core MATLAB scripts (.m), .gitignore, and README
 % into a single plain-text file (default: 'sister_codebase.txt').
 %
 % Usage:
@@ -14,14 +14,8 @@ if nargin < 2 || isempty(rootDir)
     rootDir = pwd;
 end
 
-% File extensions to include in full-text dump
-textExts = {'.m', '.sh', '.py', '.txt', '.md', '.csv', '.json', '.yaml', '.yml', '.gitignore'};
-
-% Folders to skip (hidden/git folders and binary output run folders if needed)
-skipDirs = {'.git', '.svn', '.hg', '__pycache__'};
-
-% Recursively gather all files
-allEntries = dir(fullfile(rootDir, '**', '*'));
+% Gather root-level files (avoids duplicating copied input files inside run folders)
+allEntries = dir(rootDir);
 fileList = {};
 
 for k = 1:numel(allEntries)
@@ -29,25 +23,23 @@ for k = 1:numel(allEntries)
         continue;
     end
 
-    fullPath = fullfile(allEntries(k).folder, allEntries(k).name);
-    relPath = strrep(fullPath, [rootDir filesep], '');
-    relPath = strrep(relPath, '\', '/'); % Normalize slashes
+    name = allEntries(k).name;
 
     % Skip output file itself
-    if strcmpi(allEntries(k).name, outputFile) || strcmpi(relPath, outputFile)
+    if strcmpi(name, outputFile)
         continue;
     end
 
-    % Skip hidden/version-control directories
-    parts = strsplit(relPath, '/');
-    if any(ismember(parts(1:end-1), skipDirs)) || any(startsWith(parts, '.'))
-        % Allow .gitignore explicitly
-        if ~strcmp(allEntries(k).name, '.gitignore')
-            continue;
-        end
-    end
+    [~, baseName, ext] = fileparts(name);
 
-    fileList{end+1} = relPath; %#ok<AGROW>
+    % Keep only .m scripts, .gitignore, and README files
+    isMatlab = strcmpi(ext, '.m');
+    isGitignore = strcmpi(name, '.gitignore');
+    isReadme = startsWith(baseName, 'README', 'IgnoreCase', true);
+
+    if isMatlab || isGitignore || isReadme
+        fileList{end+1} = name; %#ok<AGROW>
+    end
 end
 
 fileList = sort(fileList);
@@ -59,30 +51,22 @@ if fid == -1
 end
 cleanupObj = onCleanup(@() fclose(fid));
 
-% 1. Write Directory Tree
-fprintf(fid, '=== DIRECTORY TREE ===\n');
+% 1. Write File List
+fprintf(fid, '=== EXPORTED CORE FILES (%d) ===\n', numel(fileList));
 for k = 1:numel(fileList)
     fprintf(fid, './%s\n', fileList{k});
 end
 
 % 2. Write File Contents
 fprintf(fid, '\n=== FILE CONTENTS ===\n');
-exportedCount = 0;
-
 for k = 1:numel(fileList)
     relPath = fileList{k};
-    fullPath = fullfile(rootDir, strrep(relPath, '/', filesep));
-    [~, ~, ext] = fileparts(relPath);
-
-    % Include files matching allowed text/code extensions (or .gitignore)
-    if any(strcmpi(ext, textExts)) || strcmpi(relPath, '.gitignore')
-        content = fileread(fullPath);
-        fprintf(fid, '\n==================== %s ====================\n', relPath);
-        fprintf(fid, '%s\n', content);
-        exportedCount = exportedCount + 1;
-    end
+    fullPath = fullfile(rootDir, relPath);
+    content = fileread(fullPath);
+    fprintf(fid, '\n==================== %s ====================\n', relPath);
+    fprintf(fid, '%s\n', content);
 end
 
-fprintf('Exported %d code/text files (out of %d total files) to "%s".\n', ...
-    exportedCount, numel(fileList), outputFile);
+fprintf('Exported %d core files (.m, .gitignore, README) to "%s".\n', ...
+    numel(fileList), outputFile);
 end
