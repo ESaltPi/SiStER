@@ -1,4 +1,4 @@
-function stillBad = SiStER_Plot_ScatterFrames(targetDir, zVar, varargin)
+function varargout = SiStER_Plot_ScatterFrames(targetDir, zVar, varargin)
 % SiStER_Plot_ScatterFrames Animates and saves scatter plots of SiStER output.
 %
 % Usage:
@@ -6,7 +6,7 @@ function stillBad = SiStER_Plot_ScatterFrames(targetDir, zVar, varargin)
 %   SiStER_Plot_ScatterFrames('Wedge_default', 'all') % Plots all 9 variables
 %   SiStER_Plot_ScatterFrames('Wedge_default', 10)    % Plots all 9 variables
 %   SiStER_Plot_ScatterFrames('Wedge_default', 'Tm', 'markerSize', 15, 'dpi', 150)
-%   SiStER_Plot_ScatterFrames('OTF6', 'sxxm', 'zoomx', [40 60], 'zoomy', [0 12], 'plotTopo', true)
+%   SiStER_Plot_ScatterFrames('OTF6', 'sxxm', 'zoomx', [40 60], 'zoomy', [0 12], 'plotTopo', true, 'plotMoho', true)
 %   SiStER_Plot_ScatterFrames('OTF6', 'Tm', 'cLimitStartFrame', 6) % Compute colorbar limits from file 6 onward
 %   SiStER_Plot_ScatterFrames('OTF6', 'Tm', 'frames', 42)          % Re-plot only frame 42
 %   stillBad = SiStER_Plot_ScatterFrames('OTF6', 'Tm', 'frames', [10 25 42])  % Returns any remaining mismatched frames
@@ -26,7 +26,12 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
     end
     
     % 2. Handle zVar input or Interactive prompt
-    if nargin >= 2 && ischar(zVar) && contains(zVar, {'filterAir','xVar','yVar','markerSize','figWidth','figHeight','cLimit','cLimitStartFrame','imgFormat','showFigure','useParallel','closePool','maxWorkers','colormap','bgColor','logZ','zoomx','zoomy','grid','plotTopo','topoColor','topoWidth','dpi','deduplicate','frames','verifyFrames','numTestFrames','fontName','fontSize','titleFontSize'})
+    knownOpts = {'filterAir','xVar','yVar','markerSize','figWidth','figHeight','cLimit', ...
+                 'cLimitStartFrame','imgFormat','showFigure','useParallel','closePool', ...
+                 'maxWorkers','colormap','bgColor','logZ','zoomx','zoomy','grid', ...
+                 'plotTopo','topoColor','topoWidth','plotMoho','mohoColor','mohoWidth', ...
+                 'mohoStyle','frames','verifyFrames','numTestFrames','fontName','fontSize','titleFontSize','dpi','deduplicate'};
+    if nargin >= 2 && ischar(zVar) && any(strcmpi(zVar, knownOpts))
         varargin = [{zVar}, varargin];
         zVar = [];
     end
@@ -97,6 +102,9 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
         end
         stillBad = allStillBad;
         assignin('base', 'stillBad', stillBad);
+        if nargout > 0
+            varargout{1} = stillBad;
+        end
         fprintf('\n=== Finished batch plotting all variables ===\n');
         return;
     end
@@ -128,6 +136,10 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
     addParameter(p, 'plotTopo', false, @islogical);
     addParameter(p, 'topoColor', []);
     addParameter(p, 'topoWidth', 1.5, @isnumeric);
+    addParameter(p, 'plotMoho', false, @islogical);
+    addParameter(p, 'mohoColor', [0.85 0.15 0.15]);
+    addParameter(p, 'mohoWidth', 1.5, @isnumeric);
+    addParameter(p, 'mohoStyle', '--', @ischar);
     addParameter(p, 'frames', [], @(x) isempty(x) || (isnumeric(x) && all(x >= 1) && all(mod(x,1) == 0)));
     addParameter(p, 'verifyFrames', true, @islogical);
     addParameter(p, 'numTestFrames', 8, @(x) isnumeric(x) && isscalar(x) && x >= 1);
@@ -199,11 +211,14 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
     fprintf('Plots will be saved as .%s (%d DPI, font: %s %g/%gpt) in: %s\n', ...
             opts.imgFormat, opts.dpi, opts.fontName, opts.fontSize, opts.titleFontSize, outDir);
     
+    varsToLoad = {opts.xVar, opts.yVar, zVar, 'time', 'im'};
     if opts.plotTopo
-        varsToLoad = unique({opts.xVar, opts.yVar, zVar, 'time', 'im', 'topo_x', 'topo_y'});
-    else
-        varsToLoad = unique({opts.xVar, opts.yVar, zVar, 'time', 'im'});
+        varsToLoad = [varsToLoad, {'topo_x', 'topo_y'}];
     end
+    if opts.plotMoho
+        varsToLoad = [varsToLoad, {'xm', 'ym'}];
+    end
+    varsToLoad = unique(varsToLoad);
     
     % Determine test frames (first min(8, numFiles) .mat files)
     nTest = min(opts.numTestFrames, numFiles);
@@ -253,7 +268,8 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
     % 6. SINGLE-PASS LOAD & LIMIT SCAN
     fprintf('Loading %d file(s) (rendering %d frame(s))...\n', numToLoad, numTarget);
     frames(numFiles) = struct('X', [], 'Y', [], 'Z', [], 'time', NaN, 'hasTime', false, ...
-                              'topo_x', [], 'topo_y', [], 'fileName', '', 'valid', false);
+                              'topo_x', [], 'topo_y', [], 'moho_x', [], 'moho_y', [], ...
+                              'fileName', '', 'valid', false);
     
     xMinArr = inf(numToLoad, 1); xMaxArr = -inf(numToLoad, 1);
     yMinArr = inf(numToLoad, 1); yMaxArr = -inf(numToLoad, 1);
@@ -390,8 +406,8 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
             k = targetFrames(i);
             if ~frames(k).valid, continue; end
             fig = createLockedFigure('off', opts);
-            [hScat, hTopo, hTitle] = initFrameGraphics(fig, frames(k), opts, zVar, plotTitleVar, xLims, yLims, cLims);
-            updateAndExportFrame(fig, hScat, hTopo, hTitle, frames(k), opts, plotTitleVar, outDir, k);
+            [hScat, hTopo, hMoho, hTitle] = initFrameGraphics(fig, frames(k), opts, zVar, plotTitleVar, xLims, yLims, cLims);
+            updateAndExportFrame(fig, hScat, hTopo, hMoho, hTitle, frames(k), opts, plotTitleVar, outDir, k);
             close(fig);
         end
     else
@@ -432,6 +448,9 @@ warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
     end
     
     assignin('base', 'stillBad', stillBad);
+    if nargout > 0
+        varargout{1} = stillBad;
+    end
     fprintf('Finished saving %d frame(s) to %s\n', numTarget, outDir);
 end
 
@@ -470,8 +489,8 @@ function [targetW, targetH] = calibrateFromTestFrames(frames, testFrames, opts, 
         parfor i = 1:numel(validTest)
             k = validTest(i);
             fig = createLockedFigure('off', opts);
-            [hScat, hTopo, hTitle] = initFrameGraphics(fig, frames(k), opts, zVar, plotTitleVar, xLims, yLims, cLims);
-            updateAndExportFrame(fig, hScat, hTopo, hTitle, frames(k), opts, plotTitleVar, tmpDir, k);
+            [hScat, hTopo, hMoho, hTitle] = initFrameGraphics(fig, frames(k), opts, zVar, plotTitleVar, xLims, yLims, cLims);
+            updateAndExportFrame(fig, hScat, hTopo, hMoho, hTitle, frames(k), opts, plotTitleVar, tmpDir, k);
             close(fig);
         end
     else
@@ -519,7 +538,8 @@ end
 function [fData, xMin, xMax, yMin, yMax, zMin, zMax] = loadSingleFrame(targetDir, fileName, varsToLoad, opts, zVar, hasZoomX, hasZoomY, xCrop, yCrop)
     warning('off', 'MATLAB:ui:figure:ScrollableAccessibilityTextSize');
     fData = struct('X', [], 'Y', [], 'Z', [], 'time', NaN, 'hasTime', false, ...
-                   'topo_x', [], 'topo_y', [], 'fileName', fileName, 'valid', false);
+                   'topo_x', [], 'topo_y', [], 'moho_x', [], 'moho_y', [], ...
+                   'fileName', fileName, 'valid', false);
     xMin = inf; xMax = -inf; yMin = inf; yMax = -inf; zMin = inf; zMax = -inf;
     
     fullPath = fullfile(targetDir, fileName);
@@ -581,6 +601,22 @@ function [fData, xMin, xMax, yMin, yMax, zMin, zMax] = loadSingleFrame(targetDir
         fData.topo_x = data.topo_x / 1e3;
         fData.topo_y = data.topo_y / 1e3;
     end
+    if opts.plotMoho && isfield(data, 'im') && isfield(data, 'xm') && isfield(data, 'ym')
+        xm_km = data.xm(:) / 1e3;
+        ym_km = data.ym(:) / 1e3;
+        im_all = data.im(:);
+        edges = linspace(min(xm_km), max(xm_km), 400);
+        mx = 0.5 * (edges(1:end-1) + edges(2:end));
+        my = nan(size(mx));
+        for b = 1:numel(mx)
+            inBin = (xm_km >= edges(b)) & (xm_km < edges(b+1)) & (im_all == 3);
+            if any(inBin)
+                my(b) = min(ym_km(inBin));
+            end
+        end
+        fData.moho_x = mx;
+        fData.moho_y = my;
+    end
     fData.valid = true;
 end
 
@@ -605,9 +641,9 @@ function renderFramesSequential(frames, frameList, opts, zVar, plotTitleVar, xLi
     validTargets = frameList([frames(frameList).valid]);
     if ~isempty(validTargets)
         firstValid = validTargets(1);
-        [hScat, hTopo, hTitle] = initFrameGraphics(fig, frames(firstValid), opts, zVar, plotTitleVar, xLims, yLims, cLims);
+        [hScat, hTopo, hMoho, hTitle] = initFrameGraphics(fig, frames(firstValid), opts, zVar, plotTitleVar, xLims, yLims, cLims);
         for k = validTargets
-            updateAndExportFrame(fig, hScat, hTopo, hTitle, frames(k), opts, plotTitleVar, outDir, k);
+            updateAndExportFrame(fig, hScat, hTopo, hMoho, hTitle, frames(k), opts, plotTitleVar, outDir, k);
         end
     end
     if ~keepOpen
@@ -616,9 +652,9 @@ function renderFramesSequential(frames, frameList, opts, zVar, plotTitleVar, xLi
 end
 
 % =========================================================================
-% LOCAL HELPER 5: Initialize persistent axes, scatter, topo, and colorbar
+% LOCAL HELPER 5: Initialize persistent axes, scatter, topo, moho, and colorbar
 % =========================================================================
-function [hScat, hTopo, hTitle] = initFrameGraphics(fig, fData, opts, zVar, plotTitleVar, xLims, yLims, cLims)
+function [hScat, hTopo, hMoho, hTitle] = initFrameGraphics(fig, fData, opts, zVar, plotTitleVar, xLims, yLims, cLims)
     if isequal(opts.bgColor, 'k') || isequal(opts.bgColor, [0 0 0]) || isequal(opts.bgColor, 'black')
         txtColor = 'w';
     else
@@ -638,6 +674,13 @@ function [hScat, hTopo, hTitle] = initFrameGraphics(fig, fData, opts, zVar, plot
         end
         hold(ax, 'on');
         hTopo = plot(ax, NaN, NaN, '-', 'Color', tColor, 'LineWidth', opts.topoWidth);
+        hold(ax, 'off');
+    end
+    
+    hMoho = [];
+    if opts.plotMoho
+        hold(ax, 'on');
+        hMoho = plot(ax, NaN, NaN, opts.mohoStyle, 'Color', opts.mohoColor, 'LineWidth', opts.mohoWidth);
         hold(ax, 'off');
     end
     
@@ -683,7 +726,7 @@ end
 % =========================================================================
 % LOCAL HELPER 6: Update data handles in-place and export cropped frame
 % =========================================================================
-function updateAndExportFrame(fig, hScat, hTopo, hTitle, fData, opts, plotTitleVar, outDir, k)
+function updateAndExportFrame(fig, hScat, hTopo, hMoho, hTitle, fData, opts, plotTitleVar, outDir, k)
     set(hScat, 'XData', fData.X, 'YData', fData.Y, 'CData', fData.Z);
     
     if ~isempty(hTopo)
@@ -691,6 +734,14 @@ function updateAndExportFrame(fig, hScat, hTopo, hTitle, fData, opts, plotTitleV
             set(hTopo, 'XData', fData.topo_x, 'YData', fData.topo_y);
         else
             set(hTopo, 'XData', NaN, 'YData', NaN);
+        end
+    end
+    
+    if ~isempty(hMoho)
+        if ~isempty(fData.moho_x)
+            set(hMoho, 'XData', fData.moho_x, 'YData', fData.moho_y);
+        else
+            set(hMoho, 'XData', NaN, 'YData', NaN);
         end
     end
     
