@@ -1,6 +1,8 @@
 % SiStER_Input_File_OTF5.m
 % Vertical Cross-Section with Static Bathymetry, Flexible Moho, and Fixed Timestep
 
+quickPlot='OTF5';
+
 % DURATION OF SIMULATION AND FREQUENCY OF OUTPUT %%%%%%%%%%%%%%%%%%%%%%%%%%
 Nt = 10;             % number of time iterations
 dt_out = 1;          % save output every iteration
